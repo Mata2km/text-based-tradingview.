@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Text-Based Market Viewer — Mini TradingView-ish</title>
+  <style>
+    /* 8 warna dasar sebagai CSS variables (user-changeable) */
+    :root{
+      --bg: #0b1220; /* 1 - background */
+      --panel: #0f1724; /* 2 - panel */
+      --accent: #00c2a8; /* 3 - accent/positive */
+      --danger: #ff5c7c; /* 4 - negative */
+      --muted: #94a3b8; /* 5 - muted text */
+      --highlight: #ffd166; /* 6 - highlight */
+      --glass: rgba(255,255,255,0.03); /* 7 - overlays */
+      --border: rgba(255,255,255,0.06); /* 8 - borders */
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+      color-scheme: dark;
+    }
+
+    html,body{height:100%;margin:0;background:var(--bg);color:#e6eef6}
+    .app{display:grid;grid-template-columns:260px 1fr 360px;grid-template-rows:56px 1fr;gap:12px;min-height:100vh;padding:12px}
+    header{grid-column:1/-1;display:flex;align-items:center;gap:12px;background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent);padding:8px 12px;border-radius:8px;border:1px solid var(--border)}
+    .logo{font-weight:700;letter-spacing:0.6px}
+    .controls{margin-left:auto;display:flex;gap:8px;align-items:center}
+    .btn{background:var(--glass);border:1px solid var(--border);padding:6px 10px;border-radius:6px;cursor:pointer}
+
+    /* Sidebar */
+    .sidebar{background:var(--panel);border-radius:8px;padding:12px;border:1px solid var(--border)}
+    .symbol-list{display:flex;flex-direction:column;gap:6px;max-height:72vh;overflow:auto}
+    .symbol{padding:8px;border-radius:6px;border:1px solid transparent;display:flex;justify-content:space-between;align-items:center;font-family:monospace}
+    .symbol.active{border-color:var(--accent);background:linear-gradient(90deg,rgba(0,194,168,0.04),transparent)}
+    .muted{color:var(--muted);font-size:13px}
+
+    /* Main panel (text-based chart + price) */
+    .main{background:var(--panel);border-radius:8px;padding:12px;border:1px solid var(--border);display:flex;flex-direction:column;gap:12px}
+    .price-row{display:flex;gap:16px;align-items:baseline}
+    .price{font-family:monospace;font-size:34px;font-weight:700}
+    .change{font-weight:700;padding:6px 8px;border-radius:6px}
+    .change.up{background:rgba(0,194,168,0.08);color:var(--accent)}
+    .change.down{background:rgba(255,92,124,0.06);color:var(--danger)}
+
+    .data-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+    .card{background:transparent;padding:8px;border-radius:6px;border:1px solid var(--border);font-family:monospace}
+
+    /* Right column (orderbook / trades text) */
+    .right{background:var(--panel);border-radius:8px;padding:12px;border:1px solid var(--border);display:flex;flex-direction:column;gap:8px}
+    .section{flex:1;overflow:auto;font-family:monospace}
+
+    /* responsiveness */
+    @media (max-width:1000px){.app{grid-template-columns:1fr;grid-template-rows:56px auto auto}}
+
+    footer{grid-column:1/-1;text-align:center;color:var(--muted);font-size:13px;padding:8px}
+
+    /* keyboard hint */
+    .hint{font-size:12px;color:var(--muted)}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="logo">TB Market — text-only</div>
+      <div class="muted">Semirip TradingView (tampilan teks) — live feed crypto via Binance / fallback CoinGecko</div>
+      <div class="controls">
+        <button class="btn" id="refreshBtn">Refresh symbols</button>
+        <div class="hint">Navigasi: ↑ ↓ , Ganti simbol: klik atau Enter</div>
+      </div>
+    </header>
+
+    <aside class="sidebar">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <strong>Daftar Simbol</strong>
+        <input id="filter" placeholder="filter" style="background:transparent;border:1px solid var(--border);padding:6px;border-radius:6px;color:inherit;font-family:monospace" />
+      </div>
+      <div class="symbol-list" id="symbolList"></div>
+    </aside>
+
+    <main class="main">
+      <div class="price-row">
+        <div>
+          <div class="muted" id="pairLabel">—</div>
+          <div class="price" id="lastPrice">-</div>
+        </div>
+        <div id="changeBox" class="change muted">—</div>
+        <div style="margin-left:auto" class="muted">Data: <span id="feedLabel">—</span></div>
+      </div>
+
+      <div class="data-grid">
+        <div class="card">24h High
+          <div id="high" style="font-weight:700">-</div>
+        </div>
+        <div class="card">24h Low
+          <div id="low" style="font-weight:700">-</div>
+        </div>
+        <div class="card">24h Volume
+          <div id="vol" style="font-weight:700">-</div>
+        </div>
+        <div class="card">Best Bid/Ask
+          <div id="bidask" style="font-weight:700">- / -</div>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:12px">
+        <div class="card" style="flex:1">
+          <div style="font-weight:700;margin-bottom:8px">Mini ASCII Chart (recent closes)</div>
+          <pre id="asciiChart" style="white-space:pre-wrap;margin:0;font-family:monospace;line-height:1">-</pre>
+        </div>
+        <div class="card" style="width:260px">
+          <div style="font-weight:700;margin-bottom:8px">Quick Actions</div>
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <button class="btn" id="copyPair">Salin simbol</button>
+            <button class="btn" id="toggleFeed">Toggle: Binance / CoinGecko</button>
+            <div class="muted">Tekan / klik simbol di kiri untuk mengganti pasar.</div>
+          </div>
+        </div>
+      </div>
+
+    </main>
+
+    <aside class="right">
+      <div class="card" style="flex:0 0 140px">Last Trades
+        <div id="trades" class="section">-</div>
+      </div>
+      <div class="card">Order Book (top)
+        <div id="orderbook" class="section">-</div>
+      </div>
+    </aside>
+
+    <footer>Built by your forced-to-work assistant. File: text-based-tradingview.html</footer>
+  </div>
+
+<script>
+// Example single-file text-based market viewer.
+// Features:
+// - 8 base colors in :root (ubah sesuka hati)
+// - Live crypto via Binance WebSocket (default)
+// - Fallback polling via CoinGecko (untuk simbol non-Binance)
+// - Keyboard: ArrowUp/Down to change selection
+// - Simple ASCII chart from recent last prices
+
+const DEFAULT_SYMBOLS = ['BTCUSDT','ETHUSDT','BNBUSDT','XRPUSDT','SOLUSDT','ADAUSDT','DOGEUSDT','LTCUSDT'];
+let symbols = [...DEFAULT_SYMBOLS];
+let active = symbols[0];
+let feed = 'binance'; // or 'coingecko'
+let ws;
+let recent = []; // recent closes for ascii chart
+
+const symbolListEl = document.getElementById('symbolList');
+const pairLabel = document.getElementById('pairLabel');
+const lastPriceEl = document.getElementById('lastPrice');
+const changeBox = document.getElementById('changeBox');
+const feedLabel = document.getElementById('feedLabel');
+const highEl = document.getElementById('high');
+const lowEl = document.getElementById('low');
+const volEl = document.getElementById('vol');
+const bidaskEl = document.getElementById('bidask');
+const asciiChart = document.getElementById('asciiChart');
+const tradesEl = document.getElementById('trades');
+const orderbookEl = document.getElementById('orderbook');
+
+function renderSymbolList(filter=''){
+  symbolListEl.innerHTML = '';
+  symbols.filter(s=>s.toLowerCase().includes(filter.toLowerCase())).forEach((s,i)=>{
+    const div = document.createElement('div');
+    div.className = 'symbol' + (s===active ? ' active' : '');
+    div.tabIndex = 0;
+    div.innerHTML = `<span>${s}</span><span class="muted">${i+1}</span>`;
+    div.onclick = ()=>setActive(s);
+    div.onkeydown = (e)=>{ if(e.key==='Enter') setActive(s); };
+    symbolListEl.appendChild(div);
+  });
+}
+
+function setActive(s){
+  active = s;
+  recent = [];
+  pairLabel.textContent = s;
+  Array.from(document.querySelectorAll('.symbol')).forEach(el=>el.classList.toggle('active', el.textContent.includes(s)));
+  reconnect();
+}
+
+function asciiFromPrices(arr){
+  if(!arr.length) return '-';
+  const min = Math.min(...arr);
+  const max = Math.max(...arr);
+  const rows = 8;
+  let lines = Array.from({length:rows},()=>[]);
+  for(let v of arr){
+    const norm = (v - min) / (max - min || 1);
+    const r = Math.max(0, Math.min(rows-1, Math.round(norm*(rows-1))));
+    for(let i=rows-1;i>=0;i--){
+      lines[i].push(i===r ? '*' : ' ');
+    }
+  }
+  return lines.map(l=>l.join('')).join('\n');
+}
+
+function updateAscii(){ asciiChart.textContent = asciiFromPrices(recent.map(n=>parseFloat(n)).slice(-60)); }
+
+function connectBinance(){
+  if(ws){ try{ ws.close(); }catch(e){} }
+  const s = active.toLowerCase();
+  const url = `wss://stream.binance.com:9443/ws/${s}@ticker`;
+  feedLabel.textContent = 'Binance WS';
+  ws = new WebSocket(url);
+  ws.onopen = ()=>console.log('ws open',url);
+  ws.onmessage = (ev)=>{
+    try{
+      const o = JSON.parse(ev.data);
+      // fields: c last price, P price change percent, p price change, h highPrice, l lowPrice, v volume
+      const last = o.c;
+      lastPriceEl.textContent = parseFloat(last).toString();
+      changeBox.textContent = o.P + '%';
+      changeBox.className = 'change ' + (parseFloat(o.p) >= 0 ? 'up' : 'down');
+      highEl.textContent = o.h;
+      lowEl.textContent = o.l;
+      volEl.textContent = o.v;
+      bidaskEl.textContent = (o.b || '-') + ' / ' + (o.a || '-');
+
+      // recent prices
+      recent.push(last);
+      if(recent.length>200) recent.shift();
+      updateAscii();
+
+      // small trades list (we will simulate using trade stream if needed)
+      const tradeLine = `${new Date().toLocaleTimeString()}  ${o.c}`;
+      tradesEl.textContent = (tradeLine + '\n' + tradesEl.textContent).split('\n').slice(0,200).join('\n');
+    }catch(e){ console.error(e); }
+  };
+  ws.onclose = ()=>console.log('ws closed');
+}
+
+// Simple CoinGecko polling fallback (for general-market or if user switches)
+async function pollCoinGecko(){
+  feedLabel.textContent = 'CoinGecko poll';
+  const id = mapSymbolToCoinGeckoId(active);
+  if(!id){ lastPriceEl.textContent='-'; return; }
+  try{
+    const res = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${id}&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true`);
+    const data = await res.json();
+    const p = data[id].usd;
+    const change = data[id].usd_24h_change;
+    lastPriceEl.textContent = p.toString();
+    changeBox.textContent = (change||0).toFixed(2) + '%';
+    changeBox.className = 'change ' + (change>=0? 'up':'down');
+    // no high/low via this endpoint - placeholders
+    highEl.textContent='-'; lowEl.textContent='-'; volEl.textContent=(data[id].usd_24h_vol||'-');
+    recent.push(p);
+    if(recent.length>200) recent.shift();
+    updateAscii();
+  }catch(e){ console.error(e); }
+}
+
+function mapSymbolToCoinGeckoId(sym){
+  // small map. extend as needed.
+  const m = { btcusdt:'bitcoin', ethusdt:'ethereum', dogeusdt:'dogecoin', adausdt:'cardano', solusdt:'solana', ltcusdt:'litecoin' };
+  return m[sym.toLowerCase()];
+}
+
+let pollIntervalId;
+function connectFallback(){
+  if(ws){ try{ ws.close(); }catch(e){} ws=null; }
+  clearInterval(pollIntervalId);
+  pollCoinGecko();
+  pollIntervalId = setInterval(pollCoinGecko, 5000);
+}
+
+function reconnect(){
+  if(feed==='binance') connectBinance(); else connectFallback();
+}
+
+// orderbook + trades simulated (Binance has other streams but to keep simple we poll depth/tickers)
+async function fetchDepth(){
+  try{
+    const symLower = active.toLowerCase();
+    const res = await fetch(`https://api.binance.com/api/v3/depth?symbol=${active}&limit=5`);
+    if(!res.ok) return;
+    const d = await res.json();
+    const bids = d.bids.map(b=>b.join(' ')).join('\n');
+    const asks = d.asks.map(a=>a.join(' ')).join('\n');
+    orderbookEl.textContent = `BIDS:\n${bids}\n----\nASKS:\n${asks}`;
+  }catch(e){ orderbookEl.textContent = 'orderbook unavailable'; }
+}
+
+// UI wiring
+renderSymbolList();
+setActive(active);
+
+document.getElementById('filter').addEventListener('input', (e)=>renderSymbolList(e.target.value));
+
+document.getElementById('refreshBtn').onclick = ()=>{
+  // rudimentary: re-render list and refetch depth
+  renderSymbolList(document.getElementById('filter').value);
+  fetchDepth();
+};
+
+let keyboardIndex = 0;
+window.addEventListener('keydown',(e)=>{
+  if(e.key==='ArrowDown'){ keyboardIndex = Math.min(symbols.length-1, keyboardIndex+1); setActive(symbols[keyboardIndex]); }
+  if(e.key==='ArrowUp'){ keyboardIndex = Math.max(0, keyboardIndex-1); setActive(symbols[keyboardIndex]); }
+});
+
+document.getElementById('copyPair').onclick = ()=>{ navigator.clipboard.writeText(active); };
+
+let pollingDepthInterval = setInterval(()=>{ if(feed==='binance') fetchDepth(); }, 6000);
+
+// toggle feed
+document.getElementById('toggleFeed').onclick = ()=>{
+  feed = feed==='binance' ? 'coingecko' : 'binance';
+  reconnect();
+};
+
+// initial connect
+reconnect();
+// also refresh depth periodically
+setInterval(fetchDepth, 6000);
+
+</script>
+</body>
+</html>
